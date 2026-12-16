@@ -298,6 +298,20 @@ namespace PhaseField_monolithic
     return value;
   }
 
+double reaction_happen(int material_id, int inert_id)
+{
+  double react;
+  if (material_id==inert_id)
+  {
+      react=0.0;
+  }
+  else
+  {
+      react=1.0;
+  }
+  return react;
+}
+
   namespace Parameters
   {
     struct Scenario
@@ -777,6 +791,7 @@ namespace PhaseField_monolithic
         const double max_temperature, const double b_1, const double b_2,
         const double tensile_strength, const double p, const double a1,
         const double a2, const double a3,
+        const double diffusion_coef, const double oxidation_expansion_coef,
         const std::string &phasefield_name, const bool plane_stress_flag)
         : m_lame_lambda(lame_lambda), m_lame_mu(lame_mu),
           m_residual_k(residual_k), m_length_scale(length_scale),
@@ -796,7 +811,10 @@ namespace PhaseField_monolithic
           m_strain_energy_total(0.0), m_crack_energy_dissipation(0.0),
           m_gc_t(0.0), m_kappa_d(0.0), m_temperature(0.0),
           m_grad_temperature(Tensor<1, dim>()), m_heat_flux(Tensor<1, dim>()),
-          m_history_energy_threshold(0.0)
+          m_history_energy_threshold(0.0),
+          m_diffusion_coef(diffusion_coef),
+          m_oxidation_expansion_coef(oxidation_expansion_coef),
+          m_n_fraction(0.0)
     {
       Assert((lame_lambda / (2 * (lame_lambda + lame_mu)) <= 0.5) &
                  (lame_lambda / (2 * (lame_lambda + lame_mu)) >= -1.0),
@@ -831,6 +849,10 @@ namespace PhaseField_monolithic
     double get_phase_field_value() const { return m_phase_field_value; }
 
     double get_thermal_expansion_coeff() const { return m_alpha; }
+    
+    double get_oxidation_expansion_coef() const {return m_oxidation_expansion_coef;}
+      
+      double get_diffusion_coef() const {return m_diffusion_coef;}
 
     double get_lame_lambda() const { return m_lame_lambda; }
 
@@ -876,6 +898,16 @@ namespace PhaseField_monolithic
     double get_history_energy_threshold() const
     {
       return m_history_energy_threshold;
+    }
+      
+    double get_oxidation_phase_fraction()const
+    {
+      return m_n_fraction;
+    }
+      
+    void renew_oxidation_phase_fraction(const double n_fraction)
+    {
+        m_n_fraction =n_fraction;
     }
 
     void update_material_data(const SymmetricTensor<2, dim> &strain,
@@ -926,6 +958,10 @@ namespace PhaseField_monolithic
     Tensor<1, dim> m_heat_flux;
     // For non-AT phase-field models
     double m_history_energy_threshold;
+    // For concentration diffusion
+    double m_diffusion_coef;
+    double m_oxidation_expansion_coef;
+    double m_n_fraction;
   };
 
   template <int dim>
@@ -947,6 +983,9 @@ namespace PhaseField_monolithic
     SymmetricTensor<2, dim> strain_t;
     strain_t = m_alpha * (temperature - m_ref_t) *
                Physics::Elasticity::StandardTensors<dim>::I;
+      
+    SymmetricTensor<2, dim> oxidation_expansion_strain=m_oxidation_expansion_coef*m_n_fraction *
+      Physics::Elasticity::StandardTensors<dim>::I;
 
     // Effective strain
     SymmetricTensor<2, dim> strain_e;
@@ -1077,8 +1116,8 @@ namespace PhaseField_monolithic
       m_kappa_d = 1.0 * m_kappa_0;
 
     // heat flux
-    m_heat_flux = -m_kappa_d * grad_temperature;
-
+    //m_heat_flux = -m_kappa_d * grad_temperature;
+      m_heat_flux= -m_diffusion_coef * grad_temperature;
     //(void)delta_time;
     //(void)phase_field_value_previous_step;
   }
@@ -1105,7 +1144,10 @@ namespace PhaseField_monolithic
                    const double max_temperature, const double b_1,
                    const double b_2,
                    const double tensile_strength, const double p, const double a2,
-                   const double a3, const std::string &phasefield_name,
+                   const double a3,
+                   const double diffusion_coef,
+                   const double oxidation_expansion_coef,
+                   const std::string &phasefield_name,
                    const bool coupling_on_heat_eq, const bool plane_stress_flag,
                    const bool degrade_conductivity)
     {
@@ -1117,7 +1159,9 @@ namespace PhaseField_monolithic
           lame_lambda, lame_mu, residual_k, length_scale, viscosity, gc_0,
           heat_capacity, thermal_conductivity_0, thermal_expansion_coeff,
           reference_temperature, max_temperature, b_1, b_2,
-          tensile_strength, p, a1, a2, a3, phasefield_name, plane_stress_flag);
+          tensile_strength, p, a1, a2, a3,
+          diffusion_coef, oxidation_expansion_coef,
+          phasefield_name, plane_stress_flag);
 
       m_coupling_on_heat_eq = coupling_on_heat_eq;
       m_degrade_conductivity = degrade_conductivity;
@@ -1267,6 +1311,16 @@ namespace PhaseField_monolithic
     {
       return m_material->get_thermal_expansion_coeff();
     }
+      
+    double get_oxidation_expansion_coef() const
+    {
+      return m_material->get_oxidation_expansion_coef();
+    }
+      
+    double get_diffusion_coef() const
+    {
+      return m_material->get_diffusion_coef();
+    }
 
     double get_lame_lambda() const { return m_material->get_lame_lambda(); }
 
@@ -1280,6 +1334,16 @@ namespace PhaseField_monolithic
     double get_history_energy_threshold() const
     {
       return m_material->get_history_energy_threshold();
+    }
+      
+    double get_oxidation_phase_fraction()const
+    {
+      return m_material->get_oxidation_phase_fraction();
+    }
+      
+    void renew_oxidation_phase_fraction(const double n_fraction)const
+    {
+        m_material->renew_oxidation_phase_fraction(n_fraction);
     }
 
   private:
@@ -1322,7 +1386,7 @@ namespace PhaseField_monolithic
     const unsigned int m_dofs_per_cell;
     const FEValuesExtractors::Vector m_u_fe;
     const FEValuesExtractors::Scalar m_d_fe;
-    const FEValuesExtractors::Scalar m_t_fe;
+    const FEValuesExtractors::Scalar m_c_fe;
 
     static const unsigned int m_n_blocks = 3;
     static const unsigned int m_n_components = dim + 1 + 1;
@@ -1334,7 +1398,7 @@ namespace PhaseField_monolithic
     {
       m_u_dof = 0,
       m_d_dof = 1,
-      m_t_dof = 2
+      m_c_dof = 2
     };
 
     std::vector<types::global_dof_index> m_dofs_per_block;
@@ -1403,6 +1467,7 @@ namespace PhaseField_monolithic
     void make_grid_case_9();
     void make_grid_case_10();
     void make_grid_case_11();
+    void make_grid_case_15();
 
     void setup_system();
 
@@ -1412,7 +1477,7 @@ namespace PhaseField_monolithic
 
     void make_constraints(const unsigned int it_nr);
 
-    void assemble_system_B0();
+    void assemble_system_B0(BlockVector<double> &solution_delta);
 
     void assemble_system_B0_one_cell(
         const typename DoFHandler<dim>::active_cell_iterator &cell,
@@ -1424,7 +1489,8 @@ namespace PhaseField_monolithic
 
     void
     assemble_system_rhs_LBFGS_parallel(const BlockVector<double> &solution_old,
-                                       BlockVector<double> &system_rhs);
+                                       BlockVector<double> &system_rhs,
+                                       BlockVector<double> &solution_delta);
 
     void solve_nonlinear_timestep_LBFGS(BlockVector<double> &solution_delta,
                                         BlockVector<double> &LBFGS_update_refine);
@@ -1437,7 +1503,7 @@ namespace PhaseField_monolithic
 
     double line_search_stepsize_gradient_based(
         const BlockVector<double> &BFGS_p_vector,
-        const BlockVector<double> &solution_delta);
+         BlockVector<double> &solution_delta);
 
     double line_search_zoom_strong_wolfe(
         double phi_low, double phi_low_prime, double alpha_low, double phi_high,
@@ -1469,7 +1535,8 @@ namespace PhaseField_monolithic
                                const BlockVector<double> &solution_delta);
 
     void LBFGS_B0(BlockVector<double> &LBFGS_r_vector,
-                  BlockVector<double> &LBFGS_q_vector);
+                  BlockVector<double> &LBFGS_q_vector,
+                  BlockVector<double> &solution_delta);
 
     void update_history_field_step();
 
@@ -1513,6 +1580,7 @@ namespace PhaseField_monolithic
     bool
     local_refine_and_solution_transfer(BlockVector<double> &solution_delta,
                                        BlockVector<double> &LBFGS_update_refine);
+    bool m_allow_renew_fraction;
   }; // class PhaseFieldMonolithicSolve
 
   template <int dim>
@@ -1527,7 +1595,7 @@ namespace PhaseField_monolithic
     error_residual.m_norm = error_res.l2_norm();
     error_residual.m_u = error_res.block(m_u_dof).l2_norm();
     error_residual.m_d = error_res.block(m_d_dof).l2_norm();
-    error_residual.m_t = error_res.block(m_t_dof).l2_norm();
+    error_residual.m_t = error_res.block(m_c_dof).l2_norm();
   }
 
   template <int dim>
@@ -1542,7 +1610,7 @@ namespace PhaseField_monolithic
     error_update.m_norm = error_ud.l2_norm();
     error_update.m_u = error_ud.block(m_u_dof).l2_norm();
     error_update.m_d = error_ud.block(m_d_dof).l2_norm();
-    error_update.m_t = error_ud.block(m_t_dof).l2_norm();
+    error_update.m_t = error_ud.block(m_c_dof).l2_norm();
   }
 
   template <int dim>
@@ -1560,6 +1628,9 @@ namespace PhaseField_monolithic
     double p;
     double a2;
     double a3;
+      
+    double diffusion_coef;
+    double oxidation_expansion_coef;
 
     int material_region;
     double poisson_ratio;
@@ -1571,7 +1642,7 @@ namespace PhaseField_monolithic
              length_scale >> gc_0 >> viscosity >> residual_k >> heat_capacity >>
              thermal_conductivity_0 >> thermal_expansion_coeff >>
              reference_temperature >> max_temperature >> b_1 >> b_2 >>
-             tensile_strength >> p >> a2 >> a3)
+             tensile_strength >> p >> a2 >> a3>> diffusion_coef >> oxidation_expansion_coef)
       {
         m_material_data[material_region] = {lame_lambda,
                                             lame_mu,
@@ -1589,7 +1660,10 @@ namespace PhaseField_monolithic
                                             tensile_strength,
                                             p,
                                             a2,
-                                            a3};
+                                            a3,
+                                            diffusion_coef,
+                                            oxidation_expansion_coef,
+        };
         poisson_ratio = lame_lambda / (2 * (lame_lambda + lame_mu));
         Assert((poisson_ratio <= 0.5) & (poisson_ratio >= -1.0),
                ExcInternalError());
@@ -1642,6 +1716,10 @@ namespace PhaseField_monolithic
         m_logfile << "\t\ta3 (the coefficient of the a1*a3*d^3 term\n"
                      "\t\t\tin the denominator of the degradation function) = "
                   << a3 << std::endl;
+        m_logfile << "\t\tDiffusion coefficient(D) = " << diffusion_coef
+                      << std::endl;
+        m_logfile << "\t\toxidation expansion coefficient(alpha_n) = " << oxidation_expansion_coef
+                      << std::endl;
 
         if (m_parameters.m_phasefield_name == "AT2")
         {
@@ -1829,6 +1907,8 @@ namespace PhaseField_monolithic
     double p = 0.0;
     double a2 = 0.0;
     double a3 = 0.0;
+    double diffusion_coef=0.0;
+    double oxidation_expansion_coef=0.0;
 
     for (const auto &cell : m_triangulation.active_cell_iterators())
     {
@@ -1852,6 +1932,8 @@ namespace PhaseField_monolithic
         p = m_material_data[material_id][14];
         a2 = m_material_data[material_id][15];
         a3 = m_material_data[material_id][16];
+        diffusion_coef=m_material_data[material_id][17];
+        oxidation_expansion_coef=m_material_data[material_id][18];
       }
       else
       {
@@ -1871,6 +1953,7 @@ namespace PhaseField_monolithic
             heat_capacity, thermal_conductivity_0, thermal_expansion_coeff,
             reference_temperature, max_temperature, b_1, b_2,
             tensile_strength, p, a2, a3,
+            diffusion_coef, oxidation_expansion_coef,
             m_parameters.m_phasefield_name, m_parameters.m_coupling_on_heat_eq,
             m_parameters.m_plane_stress,
             m_parameters.m_degrade_conductivity);
@@ -2016,9 +2099,9 @@ namespace PhaseField_monolithic
         scratch.m_solution_UQPH, scratch.m_solution_values_phasefield_cell);
     scratch.m_fe_values[m_d_fe].get_function_gradients(
         scratch.m_solution_UQPH, scratch.m_solution_grad_phasefield_cell);
-    scratch.m_fe_values[m_t_fe].get_function_values(
+    scratch.m_fe_values[m_c_fe].get_function_values(
         scratch.m_solution_UQPH, scratch.m_solution_values_temperature_cell);
-    scratch.m_fe_values[m_t_fe].get_function_gradients(
+    scratch.m_fe_values[m_c_fe].get_function_gradients(
         scratch.m_solution_UQPH, scratch.m_solution_grad_temperature_cell);
 
     scratch.m_fe_values[m_d_fe].get_function_values(
@@ -2093,10 +2176,13 @@ namespace PhaseField_monolithic
     std::vector<std::vector<SymmetricTensor<2, dim>>>
         m_symm_grad_Nx_disp; // symmetric gradient of shape function values for
                              // displacement
+    std::vector<double> m_solution_values_concentration_cell;
+      
+    const BlockVector<double> &m_solution_total;
 
     ScratchData_ASM(const FiniteElement<dim> &fe_cell, const QGauss<dim> &qf_cell,
                     const UpdateFlags uf_cell, const QGauss<dim - 1> &qf_face,
-                    const UpdateFlags uf_face)
+                    const UpdateFlags uf_face,const BlockVector<double> &solution_total)
         : m_fe_values(fe_cell, qf_cell, uf_cell),
           m_fe_face_values(fe_cell, qf_face, uf_face),
           m_Nx_phasefield(qf_cell.size(),
@@ -2113,7 +2199,9 @@ namespace PhaseField_monolithic
                          std::vector<Tensor<2, dim>>(fe_cell.n_dofs_per_cell())),
           m_symm_grad_Nx_disp(
               qf_cell.size(),
-              std::vector<SymmetricTensor<2, dim>>(fe_cell.n_dofs_per_cell()))
+              std::vector<SymmetricTensor<2, dim>>(fe_cell.n_dofs_per_cell())),
+          m_solution_values_concentration_cell(qf_cell.size()),
+          m_solution_total(solution_total)
     {
     }
 
@@ -2128,7 +2216,10 @@ namespace PhaseField_monolithic
           m_Nx_temperature(rhs.m_Nx_temperature),
           m_grad_Nx_temperature(rhs.m_grad_Nx_temperature),
           m_Nx_disp(rhs.m_Nx_disp), m_grad_Nx_disp(rhs.m_grad_Nx_disp),
-          m_symm_grad_Nx_disp(rhs.m_symm_grad_Nx_disp)
+          m_symm_grad_Nx_disp(rhs.m_symm_grad_Nx_disp),
+          m_solution_values_concentration_cell(
+          rhs.m_solution_values_concentration_cell),
+          m_solution_total(rhs.m_solution_total)
     {
     }
 
@@ -2157,7 +2248,7 @@ namespace PhaseField_monolithic
 
         Assert(m_symm_grad_Nx_disp[q_point].size() == n_dofs_per_cell,
                ExcInternalError());
-
+        m_solution_values_concentration_cell[q_point] = 0.0;
         for (unsigned int k = 0; k < n_dofs_per_cell; ++k)
         {
           m_Nx_phasefield[q_point][k] = 0.0;
@@ -2201,13 +2292,17 @@ namespace PhaseField_monolithic
     std::vector<SymmetricTensor<2, dim>> m_strain_previous_step_cell;
     std::vector<double> m_phasefield_previous_step_cell;
     std::vector<double> m_temperature_previous_step_cell;
+      
+    std::vector<double> m_solution_values_concentration_cell;
+    const BlockVector<double> &m_solution_total;
 
     ScratchData_ASM_RHS_BFGS(const FiniteElement<dim> &fe_cell,
                              const QGauss<dim> &qf_cell,
                              const UpdateFlags uf_cell,
                              const QGauss<dim - 1> &qf_face,
                              const UpdateFlags uf_face,
-                             const BlockVector<double> &solution_old)
+                             const BlockVector<double> &solution_old,
+                             const BlockVector<double> &solution_total)
         : m_fe_values(fe_cell, qf_cell, uf_cell),
           m_fe_face_values(fe_cell, qf_face, uf_face),
           m_Nx_phasefield(qf_cell.size(),
@@ -2228,7 +2323,9 @@ namespace PhaseField_monolithic
           m_solution_previous_step(solution_old),
           m_strain_previous_step_cell(qf_cell.size()),
           m_phasefield_previous_step_cell(qf_cell.size()),
-          m_temperature_previous_step_cell(qf_cell.size())
+          m_temperature_previous_step_cell(qf_cell.size()),
+          m_solution_values_concentration_cell(qf_cell.size()),
+          m_solution_total(solution_total)
     {
     }
 
@@ -2247,7 +2344,10 @@ namespace PhaseField_monolithic
           m_solution_previous_step(rhs.m_solution_previous_step),
           m_strain_previous_step_cell(rhs.m_strain_previous_step_cell),
           m_phasefield_previous_step_cell(rhs.m_phasefield_previous_step_cell),
-          m_temperature_previous_step_cell(rhs.m_temperature_previous_step_cell)
+          m_temperature_previous_step_cell(rhs.m_temperature_previous_step_cell),
+          m_solution_values_concentration_cell(
+          rhs.m_solution_values_concentration_cell),
+          m_solution_total(rhs.m_solution_total)
     {
     }
 
@@ -2280,6 +2380,7 @@ namespace PhaseField_monolithic
         m_strain_previous_step_cell[q_point] = 0.0;
         m_phasefield_previous_step_cell[q_point] = 0.0;
         m_temperature_previous_step_cell[q_point] = 0.0;
+        m_solution_values_concentration_cell[q_point] = 0.0;
 
         for (unsigned int k = 0; k < n_dofs_per_cell; ++k)
         {
@@ -2312,7 +2413,7 @@ namespace PhaseField_monolithic
              1) // temperature
         ,
         m_dofs_per_cell(m_fe.n_dofs_per_cell()), m_u_fe(m_first_u_component),
-        m_d_fe(m_d_component), m_t_fe(m_t_component),
+        m_d_fe(m_d_component), m_c_fe(m_t_component),
         m_dofs_per_block(m_n_blocks), m_qf_cell(m_parameters.m_quad_order),
         m_qf_face(m_parameters.m_quad_order), m_n_q_points(m_qf_cell.size()),
         m_vol_reference(0.0)
@@ -2343,6 +2444,8 @@ namespace PhaseField_monolithic
       make_grid_case_10();
     else if (m_parameters.m_scenario == 11)
       make_grid_case_11();
+    else if (m_parameters.m_scenario == 15)
+      make_grid_case_15();
     else
       Assert(false, ExcMessage("The scenario has not been implemented!"));
 
@@ -3405,6 +3508,77 @@ namespace PhaseField_monolithic
     }
   }
 
+template <int dim> void PhaseFieldMonolithicSolve<dim>::make_grid_case_15()
+{
+    for (unsigned int i = 0; i < 80; ++i)
+      std::cout << "*";
+    std::cout << std::endl;
+    std::cout << "TBC-SineInterface (2D)" << std::endl;
+    for (unsigned int i = 0; i < 80; ++i)
+      std::cout << "*";
+    std::cout << std::endl;
+
+    Assert(dim==2, ExcMessage("The dimension has to be 2D!"));
+
+    GridIn<dim> gridin;
+    gridin.attach_triangulation(m_triangulation);
+    std::ifstream f("tbc.msh");
+    gridin.read_msh(f);
+
+    const double L = 0.03, A = 0.006;
+    const double H1 = 0.10, H2 = 0.043, H3 = 0.007, H4 = 0.15;
+
+    for (const auto &cell : m_triangulation.active_cell_iterators())
+      for (const auto &face : cell->face_iterators())
+    {
+      if (face->at_boundary() == true)
+        {
+          if (std::fabs(face->center()[1] - 0.0 ) < 1.0e-9 )
+        face->set_boundary_id(0);
+          else if (std::fabs(face->center()[1] - 0.3 ) < 1.0e-9)
+            face->set_boundary_id(1);
+          else if (std::fabs(face->center()[0] - 0.0 ) < 1.0e-9 )
+            face->set_boundary_id(2);
+          else if (std::fabs(face->center()[0] - L ) < 1.0e-9 )
+            face->set_boundary_id(3);
+          else
+              face->set_boundary_id(4);
+        }
+    }
+
+    for (int i = 0; i < 3; i++)
+      {
+    for (const auto &cell : m_triangulation.active_cell_iterators())
+      {
+        if ((cell->center()[1] > 0.135)&&(cell->center()[1] < 0.165))
+          {
+        cell->set_refine_flag();
+          }
+      }
+    m_triangulation.execute_coarsening_and_refinement();
+      }
+
+    typename Triangulation<dim>::vertex_iterator vertex_ptr;
+    vertex_ptr = m_triangulation.begin_active_vertex();
+    while (vertex_ptr != m_triangulation.end_vertex())
+      {
+    Point<dim> & vertex_point = vertex_ptr->vertex();
+    if (   (vertex_point(1) > H1 + H2      - 1.0e-9)
+        && (vertex_point(1) < H1 + H2 + H3 + 1.0e-9) )
+      vertex_point(1) += A * std::cos(vertex_point(0)/L*2.0*numbers::PI);
+    else if (   (vertex_point(1) > H1     )
+             && (vertex_point(1) < H1 + H2) )
+      vertex_point(1) += (vertex_point(1) - H1)/H2 *
+                          A * std::cos(vertex_point(0)/L*2.0*numbers::PI);
+    else if (   (vertex_point(1) > H1 + H2 + H3      )
+             && (vertex_point(1) < H1 + H2 + H3 + H4 ) )
+      vertex_point(1) += (H1 + H2 + H3 + H4 - vertex_point(1))/H4 *
+                          A * std::cos(vertex_point(0)/L*2.0*numbers::PI);
+        ++vertex_ptr;
+      }
+}
+
+
   template <int dim> void PhaseFieldMonolithicSolve<dim>::setup_system()
   {
     m_timer.enter_subsection("Setup system");
@@ -3412,7 +3586,7 @@ namespace PhaseField_monolithic
     std::vector<unsigned int> block_component(m_n_components,
                                               m_u_dof); // displacement
     block_component[m_d_component] = m_d_dof;           // phasefield
-    block_component[m_t_component] = m_t_dof;           // temperature
+    block_component[m_t_component] = m_c_dof;           // temperature
 
     m_dof_handler.distribute_dofs(m_fe);
     DoFRenumbering::Cuthill_McKee(m_dof_handler);
@@ -3441,7 +3615,7 @@ namespace PhaseField_monolithic
               << "\n\t\t\t Number of degrees of freedom (phasefield): "
               << m_dofs_per_block[m_d_dof]
               << "\n\t\t\t Number of degrees of freedom (temperature): "
-              << m_dofs_per_block[m_t_dof] << std::endl;
+              << m_dofs_per_block[m_c_dof] << std::endl;
 
     m_tangent_matrix.clear();
     {
@@ -3472,22 +3646,22 @@ namespace PhaseField_monolithic
   {
     if (m_parameters.m_scenario == 3 || m_parameters.m_scenario == 4)
     {
-      for (unsigned int i = 0; i < m_dofs_per_block[m_t_dof]; ++i)
+      for (unsigned int i = 0; i < m_dofs_per_block[m_c_dof]; ++i)
       {
-        m_solution.block(m_t_dof)(i) = m_parameters.m_ref_temperature;
+        m_solution.block(m_c_dof)(i) = m_parameters.m_ref_temperature;
       }
     }
     else if (m_parameters.m_scenario == 5)
     {
-      for (unsigned int i = 0; i < m_dofs_per_block[m_t_dof]; ++i)
+      for (unsigned int i = 0; i < m_dofs_per_block[m_c_dof]; ++i)
       {
-        m_solution.block(m_t_dof)(i) = m_parameters.m_ref_temperature;
+        m_solution.block(m_c_dof)(i) = m_parameters.m_ref_temperature;
       }
 
       const double cool_down_temperature = 293.15; // Kelvin
 
       std::map<types::global_dof_index, Point<dim>> support_points_T;
-      ComponentMask temperature_mask = m_fe.component_mask(m_t_fe);
+      ComponentMask temperature_mask = m_fe.component_mask(m_c_fe);
       support_points_T = DoFTools::map_dofs_to_support_points(
           MappingQ1<dim>(), m_dof_handler, temperature_mask);
 
@@ -3502,15 +3676,15 @@ namespace PhaseField_monolithic
     }
     else if (m_parameters.m_scenario == 6)
     {
-      for (unsigned int i = 0; i < m_dofs_per_block[m_t_dof]; ++i)
+      for (unsigned int i = 0; i < m_dofs_per_block[m_c_dof]; ++i)
       {
-        m_solution.block(m_t_dof)(i) = m_parameters.m_ref_temperature;
+        m_solution.block(m_c_dof)(i) = m_parameters.m_ref_temperature;
       }
 
       const double cool_down_temperature = 293.15; // Kelvin
 
       std::map<types::global_dof_index, Point<dim>> support_points_T;
-      ComponentMask temperature_mask = m_fe.component_mask(m_t_fe);
+      ComponentMask temperature_mask = m_fe.component_mask(m_c_fe);
       support_points_T = DoFTools::map_dofs_to_support_points(
           MappingQ1<dim>(), m_dof_handler, temperature_mask);
 
@@ -3526,15 +3700,15 @@ namespace PhaseField_monolithic
     }
     else if (m_parameters.m_scenario == 7)
     {
-      for (unsigned int i = 0; i < m_dofs_per_block[m_t_dof]; ++i)
+      for (unsigned int i = 0; i < m_dofs_per_block[m_c_dof]; ++i)
       {
-        m_solution.block(m_t_dof)(i) = m_parameters.m_ref_temperature;
+        m_solution.block(m_c_dof)(i) = m_parameters.m_ref_temperature;
       }
 
       const double cool_down_temperature = 293.15; // Kelvin
 
       std::map<types::global_dof_index, Point<dim>> support_points_T;
-      ComponentMask temperature_mask = m_fe.component_mask(m_t_fe);
+      ComponentMask temperature_mask = m_fe.component_mask(m_c_fe);
       support_points_T = DoFTools::map_dofs_to_support_points(
           MappingQ1<dim>(), m_dof_handler, temperature_mask);
 
@@ -3548,15 +3722,15 @@ namespace PhaseField_monolithic
     }
     else if (m_parameters.m_scenario == 8)
     {
-      for (unsigned int i = 0; i < m_dofs_per_block[m_t_dof]; ++i)
+      for (unsigned int i = 0; i < m_dofs_per_block[m_c_dof]; ++i)
       {
-        m_solution.block(m_t_dof)(i) = m_parameters.m_ref_temperature;
+        m_solution.block(m_c_dof)(i) = m_parameters.m_ref_temperature;
       }
 
       const double cool_down_temperature = 293.15; // Kelvin
 
       std::map<types::global_dof_index, Point<dim>> support_points_T;
-      ComponentMask temperature_mask = m_fe.component_mask(m_t_fe);
+      ComponentMask temperature_mask = m_fe.component_mask(m_c_fe);
       support_points_T = DoFTools::map_dofs_to_support_points(
           MappingQ1<dim>(), m_dof_handler, temperature_mask);
 
@@ -3573,15 +3747,15 @@ namespace PhaseField_monolithic
     }
     else if (m_parameters.m_scenario == 9)
     {
-      for (unsigned int i = 0; i < m_dofs_per_block[m_t_dof]; ++i)
+      for (unsigned int i = 0; i < m_dofs_per_block[m_c_dof]; ++i)
       {
-        m_solution.block(m_t_dof)(i) = m_parameters.m_ref_temperature;
+        m_solution.block(m_c_dof)(i) = m_parameters.m_ref_temperature;
       }
 
       const double cool_down_temperature = 293.15; // Kelvin
 
       std::map<types::global_dof_index, Point<dim>> support_points_T;
-      ComponentMask temperature_mask = m_fe.component_mask(m_t_fe);
+      ComponentMask temperature_mask = m_fe.component_mask(m_c_fe);
       support_points_T = DoFTools::map_dofs_to_support_points(
           MappingQ1<dim>(), m_dof_handler, temperature_mask);
 
@@ -3595,15 +3769,15 @@ namespace PhaseField_monolithic
     }
     else if (m_parameters.m_scenario == 10)
     {
-      for (unsigned int i = 0; i < m_dofs_per_block[m_t_dof]; ++i)
+      for (unsigned int i = 0; i < m_dofs_per_block[m_c_dof]; ++i)
       {
-        m_solution.block(m_t_dof)(i) = m_parameters.m_ref_temperature;
+        m_solution.block(m_c_dof)(i) = m_parameters.m_ref_temperature;
       }
 
       const double cool_down_temperature = 293.15; // Kelvin
 
       std::map<types::global_dof_index, Point<dim>> support_points_T;
-      ComponentMask temperature_mask = m_fe.component_mask(m_t_fe);
+      ComponentMask temperature_mask = m_fe.component_mask(m_c_fe);
       support_points_T = DoFTools::map_dofs_to_support_points(
           MappingQ1<dim>(), m_dof_handler, temperature_mask);
 
@@ -3617,15 +3791,15 @@ namespace PhaseField_monolithic
     }
     else if (m_parameters.m_scenario == 11)
     {
-      for (unsigned int i = 0; i < m_dofs_per_block[m_t_dof]; ++i)
+      for (unsigned int i = 0; i < m_dofs_per_block[m_c_dof]; ++i)
       {
-        m_solution.block(m_t_dof)(i) = m_parameters.m_ref_temperature;
+        m_solution.block(m_c_dof)(i) = m_parameters.m_ref_temperature;
       }
 
       const double cool_down_temperature = 293.15; // Kelvin
 
       std::map<types::global_dof_index, Point<dim>> support_points_T;
-      ComponentMask temperature_mask = m_fe.component_mask(m_t_fe);
+      ComponentMask temperature_mask = m_fe.component_mask(m_c_fe);
       support_points_T = DoFTools::map_dofs_to_support_points(
           MappingQ1<dim>(), m_dof_handler, temperature_mask);
 
@@ -3642,6 +3816,13 @@ namespace PhaseField_monolithic
         {
           m_solution(item.first) = cool_down_temperature;
         }
+      }
+    }
+    else if (m_parameters.m_scenario == 15)
+    {
+      for (unsigned int i = 0; i < m_dofs_per_block[m_c_dof]; ++i)
+      {
+        m_solution.block(m_c_dof)(i) = 0.0;
       }
     }
     else
@@ -4104,6 +4285,72 @@ namespace PhaseField_monolithic
             Functions::ConstantFunction<dim>(delta_temperature, m_n_components),
             m_constraints, m_fe.component_mask(temperature));
       }
+        
+      else if (m_parameters.m_scenario == 15)
+      {
+        // Remember, the essential B.C. is applied incrementally during each time
+        // step. If a constant temperature is needed through time, the B.C should
+        // be set as zero.
+        double delta_temperature = 0.0; // temperature change per load step
+
+        // Dirichlet B,C. bottom surface
+        const int boundary_id_bottom_surface = 0;
+        VectorTools::interpolate_boundary_values(
+            m_dof_handler, boundary_id_bottom_surface,
+            Functions::ZeroFunction<dim>(m_n_components), m_constraints,
+            m_fe.component_mask(y_displacement));
+
+        // temperature B.C. at the bottom surface
+        VectorTools::interpolate_boundary_values(
+            m_dof_handler, boundary_id_bottom_surface,
+            Functions::ConstantFunction<dim>(delta_temperature, m_n_components),
+            m_constraints, m_fe.component_mask(temperature));
+
+        typename Triangulation<dim>::active_vertex_iterator vertex_itr;
+        vertex_itr = m_triangulation.begin_active_vertex();
+        std::vector<types::global_dof_index> node_xy(m_fe.dofs_per_vertex);
+
+        for (; vertex_itr != m_triangulation.end_vertex(); ++vertex_itr)
+        {
+          if ((std::fabs(vertex_itr->vertex()[0] - 0.0) < 1.0e-9) &&
+              (std::fabs(vertex_itr->vertex()[1] - 0.0) < 1.0e-9))
+          {
+            node_xy = usr_utilities::get_vertex_dofs(vertex_itr, m_dof_handler);
+          }
+        }
+        m_constraints.add_line(node_xy[0]);
+        m_constraints.set_inhomogeneity(node_xy[0], 0.0);
+
+        m_constraints.add_line(node_xy[1]);
+        m_constraints.set_inhomogeneity(node_xy[1], 0.0);
+
+        const int boundary_id_top_surface = 1;
+        /*
+        VectorTools::interpolate_boundary_values(m_dof_handler,
+                                                 boundary_id_top_surface,
+                                                 Functions::ZeroFunction<dim>(m_n_components),
+                                                 m_constraints,
+                                                 m_fe.component_mask(x_displacement));
+        */
+        const double time_inc = m_time.get_delta_t();
+        double disp_magnitude = m_time.get_magnitude();
+        VectorTools::interpolate_boundary_values(
+            m_dof_handler, boundary_id_top_surface,
+            Functions::ConstantFunction<dim>(disp_magnitude * time_inc,
+                                             m_n_components),
+            m_constraints, m_fe.component_mask(y_displacement));
+
+        // temperature B.C. at the top surface
+        if (m_time.current() <= 7200.01)
+          delta_temperature = 1.55; // cool down
+        //          delta_temperature =  time_inc * 1.0e5; //warn up
+        //          delta_temperature = 0.0; //constant
+
+        VectorTools::interpolate_boundary_values(
+            m_dof_handler, boundary_id_top_surface,
+            Functions::ConstantFunction<dim>(delta_temperature, m_n_components),
+            m_constraints, m_fe.component_mask(temperature));
+      }
       else
         Assert(false, ExcMessage("The scenario has not been implemented!"));
     }
@@ -4122,7 +4369,7 @@ namespace PhaseField_monolithic
     m_constraints.close();
   }
 
-  template <int dim> void PhaseFieldMonolithicSolve<dim>::assemble_system_B0()
+  template <int dim> void PhaseFieldMonolithicSolve<dim>::assemble_system_B0(BlockVector<double> &solution_delta)
   {
     m_timer.enter_subsection("Assemble B0");
 
@@ -4132,9 +4379,11 @@ namespace PhaseField_monolithic
                               update_quadrature_points | update_JxW_values);
     const UpdateFlags uf_face(update_values | update_normal_vectors |
                               update_JxW_values);
+      
+    const BlockVector<double> solution_total(get_total_solution(solution_delta));
 
     PerTaskData_ASM per_task_data(m_fe.n_dofs_per_cell());
-    ScratchData_ASM scratch_data(m_fe, m_qf_cell, uf_cell, m_qf_face, uf_face);
+    ScratchData_ASM scratch_data(m_fe, m_qf_cell, uf_cell, m_qf_face, uf_face,solution_total);
 
     auto worker =
         [this](const typename DoFHandler<dim>::active_cell_iterator &cell,
@@ -4155,13 +4404,15 @@ namespace PhaseField_monolithic
 
   template <int dim>
   void PhaseFieldMonolithicSolve<dim>::assemble_system_rhs_LBFGS_parallel(
-      const BlockVector<double> &solution_old, BlockVector<double> &system_rhs)
+      const BlockVector<double> &solution_old, BlockVector<double> &system_rhs, BlockVector<double> &solution_delta)
   {
     m_timer.enter_subsection("Assemble RHS");
 
     // m_logfile << " A_RHS " << std::flush;
 
     system_rhs = 0.0;
+      
+    const BlockVector<double> solution_total(get_total_solution(solution_delta));
 
     const UpdateFlags uf_cell(update_values | update_gradients |
                               update_quadrature_points | update_JxW_values);
@@ -4170,7 +4421,7 @@ namespace PhaseField_monolithic
 
     PerTaskData_ASM_RHS_BFGS per_task_data(m_fe.n_dofs_per_cell());
     ScratchData_ASM_RHS_BFGS scratch_data(m_fe, m_qf_cell, uf_cell, m_qf_face,
-                                          uf_face, solution_old);
+                                          uf_face, solution_old,solution_total);
 
     auto worker =
         [this](const typename DoFHandler<dim>::active_cell_iterator &cell,
@@ -4199,6 +4450,7 @@ namespace PhaseField_monolithic
     scratch.reset();
     scratch.m_fe_values.reinit(cell);
     cell->get_dof_indices(data.m_local_dof_indices);
+    int id=cell->material_id();
 
     scratch.m_fe_values[m_u_fe].get_function_symmetric_gradients(
         scratch.m_solution_previous_step, scratch.m_strain_previous_step_cell);
@@ -4207,7 +4459,7 @@ namespace PhaseField_monolithic
         scratch.m_solution_previous_step,
         scratch.m_phasefield_previous_step_cell);
 
-    scratch.m_fe_values[m_t_fe].get_function_values(
+    scratch.m_fe_values[m_c_fe].get_function_values(
         scratch.m_solution_previous_step,
         scratch.m_temperature_previous_step_cell);
 
@@ -4253,15 +4505,15 @@ namespace PhaseField_monolithic
           scratch.m_grad_Nx_phasefield[q_point][k] =
               scratch.m_fe_values[m_d_fe].gradient(k, q_point);
         }
-        else if (k_group == m_t_dof)
+        else if (k_group == m_c_dof)
         {
           scratch.m_Nx_temperature[q_point][k] =
-              scratch.m_fe_values[m_t_fe].value(k, q_point);
+              scratch.m_fe_values[m_c_fe].value(k, q_point);
           scratch.m_grad_Nx_temperature[q_point][k] =
-              scratch.m_fe_values[m_t_fe].gradient(k, q_point);
+              scratch.m_fe_values[m_c_fe].gradient(k, q_point);
         }
         else
-          Assert(k_group <= m_t_dof, ExcInternalError());
+          Assert(k_group <= m_c_dof, ExcInternalError());
       }
     }
 
@@ -4353,7 +4605,19 @@ namespace PhaseField_monolithic
                                                   m_parameters.m_phasefield_name);
 
       SymmetricTensor<2, dim> symm_grad_Nx_i_x_C;
-
+        
+        // for concentration step
+        const double G=1.0e-4;
+        const double M=1.1e5;
+        const double diffusion_coef=lqph[q_point]->get_diffusion_coef();
+        const double reaction_indicator= reaction_happen(id, 2);
+        const double local_concentration = lqph[q_point]->get_temperature_value();
+        const double local_fraction=lqph[q_point]->get_oxidation_phase_fraction();
+        double degradation=1.0;
+        double temporary_solution=
+                 degradation*delta_time*G*local_concentration*reaction_indicator;
+        double new_local_fraction =(local_fraction+temporary_solution)/(1.0+temporary_solution);
+       // allow renew or not is done when assemble B0, NO need to do it again here
       for (const unsigned int i : scratch.m_fe_values.dof_indices())
       {
         const unsigned int i_group = m_fe.system_to_base_index(i).first.first;
@@ -4379,22 +4643,23 @@ namespace PhaseField_monolithic
                    N_phasefield[i]) *
               JxW;
         }
-        else if (i_group == m_t_dof)
+        else if (i_group == m_c_dof)
         {
-          data.m_cell_rhs(i) += (heat_capacity * N_temperature[i] *
-                                 (temperature_value - old_temperature) / ref_t) *
+          data.m_cell_rhs(i) += (N_temperature[i] *
+                                 (temperature_value - old_temperature)) *
                                 JxW;
           data.m_cell_rhs(i) -=
-              (grad_N_temperature[i] * heat_flux * delta_time / ref_t) * JxW;
-          data.m_cell_rhs(i) -= N_temperature[i] * heat_supply_values[q_point] *
-                                delta_time / ref_t * JxW;
-
+              (grad_N_temperature[i] * heat_flux * delta_time) * JxW;
+          /*data.m_cell_rhs(i) -= N_temperature[i] * heat_supply_values[q_point] *
+                                delta_time  * JxW;*/
+            
+            data.m_cell_rhs(i)+= (N_temperature[i]* M*G*(1.0-new_local_fraction)*delta_time*local_concentration)*JxW;
           // the mechanical-thermal coupling term
-          data.m_cell_rhs(i) += N_temperature[i] * ut_coupling_tensor *
-                                (current_strain - old_strain) * JxW;
+          /*data.m_cell_rhs(i) += N_temperature[i] * ut_coupling_tensor *
+                                (current_strain - old_strain) * JxW;*/
         }
         else
-          Assert(i_group <= m_t_dof, ExcInternalError());
+          Assert(i_group <= m_c_dof, ExcInternalError());
       } // i
     }   // q_point
 
@@ -4453,7 +4718,7 @@ namespace PhaseField_monolithic
           {
             const unsigned int i_group = m_fe.system_to_base_index(i).first.first;
 
-            if (i_group == m_t_dof)
+            if (i_group == m_c_dof)
             {
               const double Ni =
                   scratch.m_fe_face_values.shape_value(i, f_q_point);
@@ -4474,10 +4739,14 @@ namespace PhaseField_monolithic
     scratch.reset();
     scratch.m_fe_values.reinit(cell);
     cell->get_dof_indices(data.m_local_dof_indices);
+    int id=cell->material_id();
 
     const std::vector<std::shared_ptr<const PointHistory<dim>>> lqph =
         m_quadrature_point_history.get_data(cell);
     Assert(lqph.size() == m_n_q_points, ExcInternalError());
+      
+    scratch.m_fe_values[m_c_fe].get_function_values(
+          scratch.m_solution_total, scratch.m_solution_values_concentration_cell);
 
     const double delta_time = m_time.get_delta_t();
 
@@ -4504,15 +4773,15 @@ namespace PhaseField_monolithic
           scratch.m_grad_Nx_phasefield[q_point][k] =
               scratch.m_fe_values[m_d_fe].gradient(k, q_point);
         }
-        else if (k_group == m_t_dof)
+        else if (k_group == m_c_dof)
         {
           scratch.m_Nx_temperature[q_point][k] =
-              scratch.m_fe_values[m_t_fe].value(k, q_point);
+              scratch.m_fe_values[m_c_fe].value(k, q_point);
           scratch.m_grad_Nx_temperature[q_point][k] =
-              scratch.m_fe_values[m_t_fe].gradient(k, q_point);
+              scratch.m_fe_values[m_c_fe].gradient(k, q_point);
         }
         else
-          Assert(k_group <= m_t_dof, ExcInternalError());
+          Assert(k_group <= m_c_dof, ExcInternalError());
       }
     }
 
@@ -4572,6 +4841,24 @@ namespace PhaseField_monolithic
               phasefield_value, m_parameters.m_phasefield_name);
 
       SymmetricTensor<2, dim> symm_grad_Nx_i_x_C;
+        
+      // for concentration step
+      const double G=1.0e-4;
+      const double M=1.1e5;
+      const double diffusion_coef=lqph[q_point]->get_diffusion_coef();
+      const double reaction_indicator= reaction_happen(id, 2);
+        const double local_concentration = lqph[q_point]->get_temperature_value();
+      const double local_fraction=lqph[q_point]->get_oxidation_phase_fraction();
+      double degradation=1.0;
+      double temporary_solution=
+               degradation*delta_time*G*local_concentration*reaction_indicator;
+      double new_local_fraction =(local_fraction+temporary_solution)/(1.0+temporary_solution);
+      if (m_allow_renew_fraction == true)
+      {
+          lqph[q_point]->renew_oxidation_phase_fraction(new_local_fraction);
+          if ((new_local_fraction>1.00001)||(new_local_fraction<-0.00001))
+                std::cout<<"Invalid value of n!!!"<<new_local_fraction<<std::endl;
+      }
 
       for (const unsigned int i : scratch.m_fe_values.dof_indices())
       {
@@ -4605,16 +4892,15 @@ namespace PhaseField_monolithic
                      grad_N_phasefield[i] * grad_N_phasefield[j]) *
                 JxW;
           }
-          else if ((i_group == j_group) && (i_group == m_t_dof))
+          else if ((i_group == j_group) && (i_group == m_c_dof))
           {
             data.m_cell_matrix(i, j) +=
-                (heat_capacity * N_temperature[i] * N_temperature[j] +
-                 kappa_d * grad_N_temperature[i] * grad_N_temperature[j] *
-                     delta_time) /
-                ref_t * JxW;
+                (N_temperature[i] * N_temperature[j] +
+                 diffusion_coef * grad_N_temperature[i] * grad_N_temperature[j] *
+                     delta_time +N_temperature[i]*M*G*(1.0-new_local_fraction)*N_temperature[j]*delta_time)  * JxW;
           }
           else
-            Assert((i_group <= m_t_dof) && (j_group <= m_t_dof),
+            Assert((i_group <= m_c_dof) && (j_group <= m_c_dof),
                    ExcInternalError());
         } // j
       }   // i
@@ -4642,7 +4928,7 @@ namespace PhaseField_monolithic
   template <int dim>
   double PhaseFieldMonolithicSolve<dim>::line_search_stepsize_gradient_based(
       const BlockVector<double> &BFGS_p_vector,
-      const BlockVector<double> &solution_delta)
+       BlockVector<double> &solution_delta)
   {
     BlockVector<double> g_old(m_system_rhs);
 
@@ -4654,7 +4940,7 @@ namespace PhaseField_monolithic
     update_qph_incremental(solution_delta_trial, m_solution, false);
 
     BlockVector<double> g_new(m_dofs_per_block);
-    assemble_system_rhs_LBFGS_parallel(m_solution, g_new);
+    assemble_system_rhs_LBFGS_parallel(m_solution, g_new,solution_delta);
 
     BlockVector<double> y_old(m_dofs_per_block);
 
@@ -4691,7 +4977,7 @@ namespace PhaseField_monolithic
       solution_delta_trial = solution_delta;
       solution_delta_trial.add(alpha, BFGS_p_vector);
       update_qph_incremental(solution_delta_trial, m_solution, false);
-      assemble_system_rhs_LBFGS_parallel(m_solution, g_new);
+      assemble_system_rhs_LBFGS_parallel(m_solution, g_new,solution_delta);
 
       y_old = g_new - g_old;
 
@@ -4980,7 +5266,7 @@ namespace PhaseField_monolithic
     update_qph_incremental(solution_delta_trial, m_solution, false);
 
     BlockVector<double> system_rhs(m_dofs_per_block);
-    assemble_system_rhs_LBFGS_parallel(m_solution, system_rhs);
+    assemble_system_rhs_LBFGS_parallel(m_solution, system_rhs,solution_delta);
     // m_constraints.condense(system_rhs);
 
     phi_values.first = calculate_energy_functional();
@@ -5002,7 +5288,7 @@ namespace PhaseField_monolithic
     update_qph_incremental(solution_delta_trial, m_solution, false);
 
     BlockVector<double> system_rhs(m_dofs_per_block);
-    assemble_system_rhs_LBFGS_parallel(m_solution, system_rhs);
+    assemble_system_rhs_LBFGS_parallel(m_solution, system_rhs,solution_delta);
     // m_constraints.condense(system_rhs);
 
     // phi_prime = system_rhs * BFGS_p_vector;
@@ -5020,9 +5306,10 @@ namespace PhaseField_monolithic
 
   template <int dim>
   void PhaseFieldMonolithicSolve<dim>::LBFGS_B0(
-      BlockVector<double> &LBFGS_r_vector, BlockVector<double> &LBFGS_q_vector)
+      BlockVector<double> &LBFGS_r_vector, BlockVector<double> &LBFGS_q_vector,
+      BlockVector<double> &solution_delta)
   {
-    assemble_system_B0();
+    assemble_system_B0(solution_delta);
 
     m_timer.enter_subsection("Solve B0");
 
@@ -5048,9 +5335,9 @@ namespace PhaseField_monolithic
                        LBFGS_q_vector.block(m_d_dof));
 
       SparseDirectUMFPACK A_direct_t;
-      A_direct_t.initialize(m_tangent_matrix.block(m_t_dof, m_t_dof));
-      A_direct_t.vmult(LBFGS_r_vector.block(m_t_dof),
-                       LBFGS_q_vector.block(m_t_dof));
+      A_direct_t.initialize(m_tangent_matrix.block(m_c_dof, m_c_dof));
+      A_direct_t.vmult(LBFGS_r_vector.block(m_c_dof),
+                       LBFGS_q_vector.block(m_c_dof));
     }
     else if (m_parameters.m_type_linear_solver == "CG")
     {
@@ -5085,8 +5372,8 @@ namespace PhaseField_monolithic
                     LBFGS_r_vector.block(m_d_dof), LBFGS_q_vector.block(m_d_dof),
                     PreconditionIdentity());
 
-        cg_tt.solve(m_tangent_matrix.block(m_t_dof, m_t_dof),
-                    LBFGS_r_vector.block(m_t_dof), LBFGS_q_vector.block(m_t_dof),
+        cg_tt.solve(m_tangent_matrix.block(m_c_dof, m_c_dof),
+                    LBFGS_r_vector.block(m_c_dof), LBFGS_q_vector.block(m_c_dof),
                     PreconditionIdentity());
       }
       else if (m_parameters.m_type_preconditioner == "Jacobi")
@@ -5106,10 +5393,10 @@ namespace PhaseField_monolithic
                     preconditioner_dd);
 
         PreconditionJacobi<SparseMatrix<double>> preconditioner_tt;
-        preconditioner_tt.initialize(m_tangent_matrix.block(m_t_dof, m_t_dof),
+        preconditioner_tt.initialize(m_tangent_matrix.block(m_c_dof, m_c_dof),
                                      1.0);
-        cg_tt.solve(m_tangent_matrix.block(m_t_dof, m_t_dof),
-                    LBFGS_r_vector.block(m_t_dof), LBFGS_q_vector.block(m_t_dof),
+        cg_tt.solve(m_tangent_matrix.block(m_c_dof, m_c_dof),
+                    LBFGS_r_vector.block(m_c_dof), LBFGS_q_vector.block(m_c_dof),
                     preconditioner_tt);
       }
       else if (m_parameters.m_type_preconditioner == "SSOR")
@@ -5129,10 +5416,10 @@ namespace PhaseField_monolithic
                     preconditioner_dd);
 
         PreconditionSSOR<SparseMatrix<double>> preconditioner_tt;
-        preconditioner_tt.initialize(m_tangent_matrix.block(m_t_dof, m_t_dof),
+        preconditioner_tt.initialize(m_tangent_matrix.block(m_c_dof, m_c_dof),
                                      m_parameters.m_ssor_parameter);
-        cg_tt.solve(m_tangent_matrix.block(m_t_dof, m_t_dof),
-                    LBFGS_r_vector.block(m_t_dof), LBFGS_q_vector.block(m_t_dof),
+        cg_tt.solve(m_tangent_matrix.block(m_c_dof, m_c_dof),
+                    LBFGS_r_vector.block(m_c_dof), LBFGS_q_vector.block(m_c_dof),
                     preconditioner_tt);
       }
       else if (m_parameters.m_type_preconditioner == "ILU")
@@ -5150,9 +5437,9 @@ namespace PhaseField_monolithic
                     preconditioner_dd);
 
         SparseILU<double> preconditioner_tt;
-        preconditioner_tt.initialize(m_tangent_matrix.block(m_t_dof, m_t_dof));
-        cg_tt.solve(m_tangent_matrix.block(m_t_dof, m_t_dof),
-                    LBFGS_r_vector.block(m_t_dof), LBFGS_q_vector.block(m_t_dof),
+        preconditioner_tt.initialize(m_tangent_matrix.block(m_c_dof, m_c_dof));
+        cg_tt.solve(m_tangent_matrix.block(m_c_dof, m_c_dof),
+                    LBFGS_r_vector.block(m_c_dof), LBFGS_q_vector.block(m_c_dof),
                     preconditioner_tt);
       }
       else if (m_parameters.m_type_preconditioner == "AMG")
@@ -5231,6 +5518,7 @@ namespace PhaseField_monolithic
     for (; LBFGS_iteration < m_parameters.m_max_iterations_LBFGS;
          ++LBFGS_iteration)
     {
+      m_allow_renew_fraction= false;
       if (m_parameters.m_output_iteration_history)
         m_logfile << '\t' << '\t' << std::setw(2) << LBFGS_iteration << ' '
                   << std::flush;
@@ -5265,7 +5553,7 @@ namespace PhaseField_monolithic
         // Calculate the residual vector r. NOTICE that in the context of
         // BFGS, this r is the gradient of the energy functional (objective
         // function), NOT the negative gradient of the energy functional
-        assemble_system_rhs_LBFGS_parallel(m_solution, m_system_rhs);
+        assemble_system_rhs_LBFGS_parallel(m_solution, m_system_rhs,solution_delta);
 
         // We cannot simply zero out the dofs that are constrained, since we might
         // have hanging node constraints. In this case, we need to modify the RHS
@@ -5395,7 +5683,8 @@ namespace PhaseField_monolithic
           m_logfile << "\t\t\tAbsolute increment of temperature: "
                     << m_error_update_norm.m_t << std::endl;
         }
-
+        m_allow_renew_fraction= true;
+        assemble_system_B0(solution_delta);
         break;
       }
 
@@ -5432,7 +5721,7 @@ namespace PhaseField_monolithic
               LBFGS_q_vector *= scale_gamma;
               LBFGS_r_vector = LBFGS_q_vector;
       */
-      LBFGS_B0(LBFGS_r_vector, LBFGS_q_vector);
+      LBFGS_B0(LBFGS_r_vector, LBFGS_q_vector,solution_delta);
 
       for (auto itr = LBFGS_vector_list.rbegin(); itr != LBFGS_vector_list.rend();
            ++itr)
@@ -5501,7 +5790,7 @@ namespace PhaseField_monolithic
 
       LBFGS_y_vector = m_system_rhs;
       LBFGS_y_vector *= -1.0;
-      assemble_system_rhs_LBFGS_parallel(m_solution, m_system_rhs);
+      assemble_system_rhs_LBFGS_parallel(m_solution, m_system_rhs,solution_delta);
       // if we use assemble_system_rhs_LBFGS_parallel, then condense() is not
       // necessary
       // m_constraints.condense(m_system_rhs);
@@ -5626,6 +5915,29 @@ namespace PhaseField_monolithic
         data_out.add_data_vector(dof_handler_L2, stress_field_L2, stress_name,
                                  data_component_interpretation_L2);
       }
+      
+      DoFHandler<dim> fraction_dof_handler_L2(m_triangulation);
+      FE_Q<dim> fraction_fe_L2(
+          m_parameters.m_poly_degree); // FE_Q element is continuous
+      fraction_dof_handler_L2.distribute_dofs(fraction_fe_L2);
+      AffineConstraints<double> constraints_fraction;
+      constraints_fraction.clear();
+      DoFTools::make_hanging_node_constraints(fraction_dof_handler_L2, constraints_fraction);
+      constraints_fraction.close();
+      Vector<double> solution_fraction_L2;
+      solution_fraction_L2.reinit(fraction_dof_handler_L2.n_dofs());
+
+      MappingQ<dim> mapping(m_parameters.m_poly_degree + 1);
+      VectorTools::project(
+          mapping, fraction_dof_handler_L2, constraints_fraction, m_qf_cell,
+          [&](const typename DoFHandler<dim>::active_cell_iterator &cell,
+              const unsigned int q) -> double {
+            return m_quadrature_point_history.get_data(cell)[q]
+                ->get_oxidation_phase_fraction();
+              },
+              solution_fraction_L2);
+      data_out.add_data_vector(fraction_dof_handler_L2, solution_fraction_L2,
+                                 "fraction_L2");
 
     // Heat flux L2 projection
     Vector<double> heat_flux_field_L2_x;
@@ -6455,18 +6767,12 @@ namespace PhaseField_monolithic
   }
 } // namespace PhaseField_monolithic
 
-int main(int argc, char *argv[])
+int main()
 {
 
   using namespace dealii;
 
-  if (argc != 2)
-    AssertThrow(
-        false,
-        ExcMessage(
-            "The number of arguments provided to the program has to be 2!"));
-
-  const unsigned int dim = std::stoi(argv[1]);
+  const unsigned int dim = 2;
   if (dim == 2)
   {
     PhaseField_monolithic::PhaseFieldMonolithicSolve<2> Phasefield2D(
