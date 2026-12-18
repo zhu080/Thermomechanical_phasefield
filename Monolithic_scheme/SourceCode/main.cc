@@ -298,6 +298,15 @@ namespace PhaseField_monolithic
     return value;
   }
 
+// material properties change when TGO form
+double property_interpolation(double P1, double P2, double fraction)
+{
+  if ((fraction>1.00001)||(fraction<-0.00001))
+        std::cout<<"invalid fraction value!!!"<< fraction<<std::endl;
+  double Peq=(1-fraction)*P1+fraction*P2;
+  return Peq;
+}
+// oxidation only in BC, TC is inert
 double reaction_happen(int material_id, int inert_id)
 {
   double react;
@@ -311,6 +320,8 @@ double reaction_happen(int material_id, int inert_id)
   }
   return react;
 }
+// from another program, length of this array NOT adjusted same as material data file
+double TGO_properties[12]={150, 150,0.0010,12.5e-6,0.0e-6,0.0e-6, 0.3, 2.5,    0.1748,0.0,1e-6,0.014 };
 
   namespace Parameters
   {
@@ -814,7 +825,7 @@ double reaction_happen(int material_id, int inert_id)
           m_history_energy_threshold(0.0),
           m_diffusion_coef(diffusion_coef),
           m_oxidation_expansion_coef(oxidation_expansion_coef),
-          m_n_fraction(0.0)
+          m_n_fraction(0.0), m_current_fraction(0.0)
     {
       Assert((lame_lambda / (2 * (lame_lambda + lame_mu)) <= 0.5) &
                  (lame_lambda / (2 * (lame_lambda + lame_mu)) >= -1.0),
@@ -875,7 +886,11 @@ double reaction_happen(int material_id, int inert_id)
     const Tensor<1, dim> get_heat_flux() const { return m_heat_flux; }
 
     // temperature-dependent critical energy release rate
-    double get_critical_energy_release_rate_temperature() const { return m_gc_t; }
+    double get_critical_energy_release_rate_temperature() const
+    {
+        double TGO_gc= TGO_properties[3];
+        return property_interpolation(m_gc_t, TGO_gc, m_n_fraction);
+    }
 
     double get_thermal_conductivity_degraded() const { return m_kappa_d; }
 
@@ -908,6 +923,11 @@ double reaction_happen(int material_id, int inert_id)
     void renew_oxidation_phase_fraction(const double n_fraction)
     {
         m_n_fraction =n_fraction;
+    }
+      
+    void update_current_iter_fraction(const double current_fraction)
+    {
+        m_current_fraction=current_fraction;
     }
 
     void update_material_data(const SymmetricTensor<2, dim> &strain,
@@ -962,6 +982,7 @@ double reaction_happen(int material_id, int inert_id)
     double m_diffusion_coef;
     double m_oxidation_expansion_coef;
     double m_n_fraction;
+    double m_current_fraction;
   };
 
   template <int dim>
@@ -984,22 +1005,33 @@ double reaction_happen(int material_id, int inert_id)
     strain_t = m_alpha * (temperature - m_ref_t) *
                Physics::Elasticity::StandardTensors<dim>::I;
       
-    SymmetricTensor<2, dim> oxidation_expansion_strain=m_oxidation_expansion_coef*m_n_fraction *
-      Physics::Elasticity::StandardTensors<dim>::I;
+    SymmetricTensor<2, dim> oxidation_expansion_strain=m_oxidation_expansion_coef* m_current_fraction * Physics::Elasticity::StandardTensors<dim>::I;
 
     // Effective strain
     SymmetricTensor<2, dim> strain_e;
-    strain_e = m_strain - strain_t;
+    //strain_e = m_strain - strain_t;
+      strain_e = m_strain - oxidation_expansion_strain;
 
     // temperature-dependent gc
     double term_1 = (temperature - m_ref_t) / m_max_t;
     double coeff = 1.0 - m_b_1 * term_1 + m_b_2 * term_1 * term_1;
-    m_gc_t = coeff * m_gc_0;
+    //m_gc_t = coeff * m_gc_0;
+      m_gc_t = 1.0 * m_gc_0;
+      
+    // add TGO interpolation, TGO array NOT adjusted same as material data file
+      const double TGO_lambda=TGO_properties[0];
+      const double TGO_mu=TGO_properties[1];
+      const double TGO_gc=TGO_properties[3];
+      const double TGO_tensile_strength=TGO_properties[6];
+              
+      double lame_lambda_eq=property_interpolation(m_lame_lambda, TGO_lambda, m_n_fraction);
+      double lame_mu_eq=property_interpolation(m_lame_mu, TGO_mu, m_n_fraction);
+      double gc_eq=property_interpolation(m_gc_t, TGO_gc, m_n_fraction);
+      double tensile_strength_eq=property_interpolation(m_tensile_strength, TGO_tensile_strength, m_n_fraction);
 
     // For the equivalent of 1D strain energy at fracture ft^2/(2E)
     // the Young's modulus E is for 3D case
-    const double E0 = m_lame_mu * (3 * m_lame_lambda + 2 * m_lame_mu)
-        / (m_lame_lambda + m_lame_mu);
+      const double E0 = lame_mu_eq * (3*lame_lambda_eq + 2*lame_mu_eq) / (lame_lambda_eq + lame_mu_eq);
 
     const double phase_field_coeff_constant =
         phasefield_coefficient_constant(m_phasefield_name);
@@ -1008,10 +1040,10 @@ double reaction_happen(int material_id, int inert_id)
     // coefficient for rational degradation function
     if (m_phasefield_name == "PFCZM")
       m_a1 = 4.0 / (phase_field_coeff_constant * m_length_scale)
-           * m_gc_t * E0 / (m_tensile_strength * m_tensile_strength);
+        * gc_eq * E0 / (tensile_strength_eq * tensile_strength_eq);
     else if (m_phasefield_name == "AT1-Cohesive")
       m_a1 = 2.0 / (phase_field_coeff_constant * m_length_scale)
-           * m_gc_t * E0 / (m_tensile_strength * m_tensile_strength);
+        * gc_eq * E0 / (tensile_strength_eq * tensile_strength_eq);
     else
       m_a1 = 0.0;
 
@@ -1021,10 +1053,10 @@ double reaction_happen(int material_id, int inert_id)
       m_history_energy_threshold = 0.0;
     else if (m_phasefield_name == "AT1")
       m_history_energy_threshold =
-          m_gc_t / (2 * m_length_scale * phase_field_coeff_constant);
+          gc_eq / (2 * m_length_scale * phase_field_coeff_constant);
     else if (m_phasefield_name == "PFCZM" || m_phasefield_name == "AT1-Cohesive")
       m_history_energy_threshold =
-          m_tensile_strength * m_tensile_strength / (2 * E0);
+          tensile_strength_eq * tensile_strength_eq / (2 * E0);
     else
       AssertThrow(false,
                   ExcMessage(
@@ -1052,45 +1084,45 @@ double reaction_happen(int material_id, int inert_id)
     const double I_1 = trace(strain_e);
 
     // 2D plane strain and 3D cases
-    double my_lambda = m_lame_lambda;
+    double my_lambda = lame_lambda_eq;
 
     // 2D plane stress case
     if (dim == 2 && m_plane_stress)
-      my_lambda = 2 * m_lame_mu * m_lame_lambda / (m_lame_lambda + 2 * m_lame_mu);
+        my_lambda = 2 * lame_mu_eq * lame_lambda_eq / (lame_lambda_eq + 2 * lame_mu_eq);
 
     stress_positive =
-        my_lambda * usr_spectrum_decomposition::positive_ramp_function(I_1) *
-            Physics::Elasticity::StandardTensors<dim>::I +
-        2 * m_lame_mu * strain_positive;
+          my_lambda * usr_spectrum_decomposition::positive_ramp_function(I_1) *
+              Physics::Elasticity::StandardTensors<dim>::I +
+          2 * lame_mu_eq * strain_positive;
     stress_negative =
-        my_lambda * usr_spectrum_decomposition::negative_ramp_function(I_1) *
-            Physics::Elasticity::StandardTensors<dim>::I +
-        2 * m_lame_mu * strain_negative;
+          my_lambda * usr_spectrum_decomposition::negative_ramp_function(I_1) *
+              Physics::Elasticity::StandardTensors<dim>::I +
+          2 * lame_mu_eq * strain_negative;
 
     m_stress = degradation * stress_positive + stress_negative;
     m_stress_positive = stress_positive;
 
     SymmetricTensor<4, dim> C_positive, C_negative;
-    C_positive = my_lambda * usr_spectrum_decomposition::heaviside_function(I_1) *
-                     Physics::Elasticity::StandardTensors<dim>::IxI +
-                 2 * m_lame_mu * projector_positive;
-    C_negative = my_lambda *
-                     usr_spectrum_decomposition::heaviside_function(-I_1) *
-                     Physics::Elasticity::StandardTensors<dim>::IxI +
-                 2 * m_lame_mu * projector_negative;
+      C_positive = my_lambda * usr_spectrum_decomposition::heaviside_function(I_1) *
+                       Physics::Elasticity::StandardTensors<dim>::IxI +
+                   2 * lame_mu_eq * projector_positive;
+      C_negative = my_lambda *
+                       usr_spectrum_decomposition::heaviside_function(-I_1) *
+                       Physics::Elasticity::StandardTensors<dim>::IxI +
+                   2 * lame_mu_eq * projector_negative;
     m_mechanical_C = degradation * C_positive + C_negative;
 
-    m_strain_energy_positive =
-        0.5 * my_lambda *
-            usr_spectrum_decomposition::positive_ramp_function(I_1) *
-            usr_spectrum_decomposition::positive_ramp_function(I_1) +
-        m_lame_mu * strain_positive * strain_positive;
+      m_strain_energy_positive =
+          0.5 * my_lambda *
+              usr_spectrum_decomposition::positive_ramp_function(I_1) *
+              usr_spectrum_decomposition::positive_ramp_function(I_1) +
+          lame_mu_eq * strain_positive * strain_positive;
 
-    m_strain_energy_negative =
-        0.5 * my_lambda *
-            usr_spectrum_decomposition::negative_ramp_function(I_1) *
-            usr_spectrum_decomposition::negative_ramp_function(I_1) +
-        m_lame_mu * strain_negative * strain_negative;
+      m_strain_energy_negative =
+          0.5 * my_lambda *
+              usr_spectrum_decomposition::negative_ramp_function(I_1) *
+              usr_spectrum_decomposition::negative_ramp_function(I_1) +
+          lame_mu_eq * strain_negative * strain_negative;
 
     m_strain_energy_total =
         degradation * m_strain_energy_positive + m_strain_energy_negative;
@@ -1100,7 +1132,7 @@ double reaction_happen(int material_id, int inert_id)
 
     // The critical energy release rate m_gc should be temperature-dependent.
     m_crack_energy_dissipation =
-        m_gc_t * (1.0 / phase_field_coeff_constant / m_length_scale *
+        gc_eq * (1.0 / phase_field_coeff_constant / m_length_scale *
                       phase_field_geo_value +
                   m_length_scale / phase_field_coeff_constant *
                       m_grad_phasefield * m_grad_phasefield)
@@ -1344,6 +1376,11 @@ double reaction_happen(int material_id, int inert_id)
     void renew_oxidation_phase_fraction(const double n_fraction)const
     {
         m_material->renew_oxidation_phase_fraction(n_fraction);
+    }
+      
+    void update_current_iter_fraction(const double current_fraction)const
+    {
+        m_material->update_current_iter_fraction(current_fraction);
     }
 
   private:
@@ -3594,6 +3631,16 @@ template <int dim> void PhaseFieldMonolithicSolve<dim>::make_grid_case_15()
 
     m_constraints.clear();
     DoFTools::make_hanging_node_constraints(m_dof_handler, m_constraints);
+    if (m_parameters.m_scenario == 15)
+    {
+        const int left_boundary_id = 2, right_boundary_id = 3;
+        const unsigned int direction = 0;
+        DoFTools::make_periodicity_constraints(m_dof_handler,
+                         left_boundary_id,
+                         right_boundary_id,
+                                         direction,
+                                         m_constraints);
+    }
     m_constraints.close();
 
     m_dofs_per_block =
@@ -4294,60 +4341,40 @@ template <int dim> void PhaseFieldMonolithicSolve<dim>::make_grid_case_15()
         double delta_temperature = 0.0; // temperature change per load step
 
         // Dirichlet B,C. bottom surface
-        const int boundary_id_bottom_surface = 0;
+        const int bottom_boundary_id = 0;
         VectorTools::interpolate_boundary_values(
-            m_dof_handler, boundary_id_bottom_surface,
+            m_dof_handler, bottom_boundary_id,
             Functions::ZeroFunction<dim>(m_n_components), m_constraints,
             m_fe.component_mask(y_displacement));
 
         // temperature B.C. at the bottom surface
         VectorTools::interpolate_boundary_values(
-            m_dof_handler, boundary_id_bottom_surface,
+            m_dof_handler, bottom_boundary_id,
             Functions::ConstantFunction<dim>(delta_temperature, m_n_components),
             m_constraints, m_fe.component_mask(temperature));
-
-        typename Triangulation<dim>::active_vertex_iterator vertex_itr;
-        vertex_itr = m_triangulation.begin_active_vertex();
-        std::vector<types::global_dof_index> node_xy(m_fe.dofs_per_vertex);
-
-        for (; vertex_itr != m_triangulation.end_vertex(); ++vertex_itr)
-        {
-          if ((std::fabs(vertex_itr->vertex()[0] - 0.0) < 1.0e-9) &&
-              (std::fabs(vertex_itr->vertex()[1] - 0.0) < 1.0e-9))
-          {
-            node_xy = usr_utilities::get_vertex_dofs(vertex_itr, m_dof_handler);
-          }
-        }
-        m_constraints.add_line(node_xy[0]);
-        m_constraints.set_inhomogeneity(node_xy[0], 0.0);
-
-        m_constraints.add_line(node_xy[1]);
-        m_constraints.set_inhomogeneity(node_xy[1], 0.0);
-
-        const int boundary_id_top_surface = 1;
-        /*
-        VectorTools::interpolate_boundary_values(m_dof_handler,
-                                                 boundary_id_top_surface,
-                                                 Functions::ZeroFunction<dim>(m_n_components),
-                                                 m_constraints,
-                                                 m_fe.component_mask(x_displacement));
-        */
-        const double time_inc = m_time.get_delta_t();
-        double disp_magnitude = m_time.get_magnitude();
+        const int left_boundary_id = 2, right_boundary_id = 3;
+        // Dirichlet B,C. left surface
         VectorTools::interpolate_boundary_values(
-            m_dof_handler, boundary_id_top_surface,
-            Functions::ConstantFunction<dim>(disp_magnitude * time_inc,
-                                             m_n_components),
-            m_constraints, m_fe.component_mask(y_displacement));
-
+              m_dof_handler, left_boundary_id,
+              Functions::ZeroFunction<dim>(m_n_components), m_constraints,
+              m_fe.component_mask(x_displacement));
+          
+        const unsigned int direction = 0;
+        DoFTools::make_periodicity_constraints(m_dof_handler,
+                                 left_boundary_id,
+                                 right_boundary_id,
+                                                 direction,
+                                                 m_constraints);
+        
         // temperature B.C. at the top surface
+        const int top_boundary_id = 1;
         if (m_time.current() <= 7200.01)
           delta_temperature = 1.55; // cool down
         //          delta_temperature =  time_inc * 1.0e5; //warn up
         //          delta_temperature = 0.0; //constant
 
         VectorTools::interpolate_boundary_values(
-            m_dof_handler, boundary_id_top_surface,
+            m_dof_handler, top_boundary_id,
             Functions::ConstantFunction<dim>(delta_temperature, m_n_components),
             m_constraints, m_fe.component_mask(temperature));
       }
@@ -4617,6 +4644,8 @@ template <int dim> void PhaseFieldMonolithicSolve<dim>::make_grid_case_15()
         double temporary_solution=
                  degradation*delta_time*G*local_concentration*reaction_indicator;
         double new_local_fraction =(local_fraction+temporary_solution)/(1.0+temporary_solution);
+        // for current iteration calculation within same timestep, NOT converged value
+        lqph[q_point]->update_current_iter_fraction(new_local_fraction);
        // allow renew or not is done when assemble B0, NO need to do it again here
       for (const unsigned int i : scratch.m_fe_values.dof_indices())
       {
@@ -4853,6 +4882,8 @@ template <int dim> void PhaseFieldMonolithicSolve<dim>::make_grid_case_15()
       double temporary_solution=
                degradation*delta_time*G*local_concentration*reaction_indicator;
       double new_local_fraction =(local_fraction+temporary_solution)/(1.0+temporary_solution);
+        // for current iteration calculation within same timestep, NOT converged value
+      lqph[q_point]->update_current_iter_fraction(new_local_fraction);
       if (m_allow_renew_fraction == true)
       {
           lqph[q_point]->renew_oxidation_phase_fraction(new_local_fraction);
